@@ -11,7 +11,7 @@ import json
 import os, sys, io
 from vllm import LLM
 from mineru_vl_utils import MinerUClient
-
+from mineru_vl_utils.mineru_client import MinerUSamplingParams  # 你贴的类所在文件路径按实际改
 from pathlib import Path
 from typing import List, Optional, Tuple
 from loguru import logger
@@ -111,7 +111,15 @@ class ProcessImagesOp:
         self.llm = llm
         self.client = MinerUClient(
             backend="vllm-engine",
-            vllm_llm=llm
+            vllm_llm=llm,
+            sampling_params={
+                 "[layout]": MinerUSamplingParams(
+                    temperature=0.0,
+                    top_p=0.01,
+                    top_k=1,
+                    max_new_tokens=16384,   # 先用 8192，不够再到 16384
+                ),
+            }
         )
         
     def run(self, images):
