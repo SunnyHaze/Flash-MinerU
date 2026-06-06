@@ -32,5 +32,10 @@ outputs_mineru/
 sample_pdfs/
 
 copy_pdfs.py
-
+output_*
+outputs_mineru_mypdf*/
 benchmark_outputs/
+test/mypdf_run*.log
+test/mypdf_runtime.json
+test/mypdf_timeline.json
+test/outputs_mineru_mypdf*.zip
