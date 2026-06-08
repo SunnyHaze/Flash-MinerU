@@ -13,14 +13,21 @@ import time
 import cv2
 import numpy as np
 from loguru import logger
+from tqdm import tqdm
 
 from .vlm_magic_model import MagicModel
 from ..utils.config_reader import get_table_enable, get_llm_aided_config
 from ..utils.cut_image import cut_image_and_table
 from ..utils.enum_class import ContentType
 from ..utils.hash_utils import bytes_md5
+from ..utils.html_image_utils import replace_inline_table_images
+from ..utils.para_block_utils import (
+    build_para_blocks_from_preproc,
+    merge_para_text_blocks,
+    cleanup_internal_para_block_metadata,
+)
+from ..utils.runtime_utils import cross_page_table_merge
 from ..utils.pdf_image_tools import get_crop_img
-from ..utils.table_merge import merge_table
 from ...version import __version__
 
 
@@ -42,7 +49,6 @@ def blocks_to_page_info(page_blocks, image_dict, image_writer, page_index) -> di
     """将blocks转换为页面信息"""
 
     scale = image_dict["scale"]
-    # page_pil_img = image_dict["img_pil"]
     page_pil_img = image_dict["img_pil"]
     page_img_md5 = bytes_md5(page_pil_img.tobytes())
     width, height = image_dict["page_width"], image_dict["page_height"]
@@ -50,6 +56,7 @@ def blocks_to_page_info(page_blocks, image_dict, image_writer, page_index) -> di
     magic_model = MagicModel(page_blocks, width, height)
     image_blocks = magic_model.get_image_blocks()
     table_blocks = magic_model.get_table_blocks()
+    chart_blocks = magic_model.get_chart_blocks()
     title_blocks = magic_model.get_title_blocks()
     discarded_blocks = magic_model.get_discarded_blocks()
     code_blocks = magic_model.get_code_blocks()
@@ -83,15 +90,18 @@ def blocks_to_page_info(page_blocks, image_dict, image_writer, page_index) -> di
     interline_equation_blocks = magic_model.get_interline_equation_blocks()
 
     all_spans = magic_model.get_all_spans()
-    # 对image/table/interline_equation的span截图
+    # 对image/table/chart/interline_equation的span截图
     for span in all_spans:
-        if span["type"] in [ContentType.IMAGE, ContentType.TABLE, ContentType.INTERLINE_EQUATION]:
+        if span["type"] in [ContentType.IMAGE, ContentType.TABLE, ContentType.CHART, ContentType.INTERLINE_EQUATION]:
             span = cut_image_and_table(span, page_pil_img, page_img_md5, page_index, image_writer, scale=scale)
+
+    replace_inline_table_images(table_blocks, image_writer, page_index)
 
     page_blocks = []
     page_blocks.extend([
         *image_blocks,
         *table_blocks,
+        *chart_blocks,
         *code_blocks,
         *ref_text_blocks,
         *phonetic_blocks,
@@ -103,26 +113,62 @@ def blocks_to_page_info(page_blocks, image_dict, image_writer, page_index) -> di
     # 对page_blocks根据index的值进行排序
     page_blocks.sort(key=lambda x: x["index"])
 
-    page_info = {"para_blocks": page_blocks, "discarded_blocks": discarded_blocks, "page_size": [width, height], "page_idx": page_index}
+    page_info = {
+        "preproc_blocks": page_blocks,
+        "discarded_blocks": discarded_blocks,
+        "page_size": [width, height],
+        "page_idx": page_index,
+    }
     return page_info
 
 
-def result_to_middle_json(model_output_blocks_list, images_list, image_writer):
-    middle_json = {"pdf_info": [], "_backend":"vlm", "_version_name": __version__}
-    for index, page_blocks in enumerate(model_output_blocks_list):
-        image_dict = images_list[index]
-        page_info = blocks_to_page_info(page_blocks, image_dict, image_writer, index)
-        middle_json["pdf_info"].append(page_info)
+def init_middle_json():
+    return {"pdf_info": [], "_backend": "vlm", "_version_name": __version__}
 
-    """表格跨页合并"""
+
+def append_page_blocks_to_middle_json(
+    middle_json,
+    model_output_blocks_list,
+    images_list,
+    image_writer,
+    page_start_index=0,
+    progress_bar=None,
+):
+    for offset, (page_blocks, image_dict) in enumerate(zip(model_output_blocks_list, images_list)):
+        page_index = page_start_index + offset
+        page_info = blocks_to_page_info(page_blocks, image_dict, image_writer, page_index)
+        middle_json["pdf_info"].append(page_info)
+        if progress_bar is not None:
+            progress_bar.update(1)
+
+
+def finalize_middle_json(pdf_info_list):
+    build_para_blocks_from_preproc(pdf_info_list)
+    merge_para_text_blocks(pdf_info_list, allow_cross_page=False)
+
     table_enable = get_table_enable(os.getenv('MINERU_VLM_TABLE_ENABLE', 'True').lower() == 'true')
     if table_enable:
-        merge_table(middle_json["pdf_info"])
+        cross_page_table_merge(pdf_info_list)
 
-    """llm优化标题分级"""
     if heading_level_import_success:
         llm_aided_title_start_time = time.time()
-        llm_aided_title(middle_json["pdf_info"], title_aided_config)
+        llm_aided_title(pdf_info_list, title_aided_config)
         logger.info(f'llm aided title time: {round(time.time() - llm_aided_title_start_time, 2)}')
 
+    cleanup_internal_para_block_metadata(pdf_info_list)
+
+
+def result_to_middle_json(model_output_blocks_list, images_list, image_writer):
+    """将模型输出转换为中间JSON格式（保持兼容的简化接口）"""
+    middle_json = init_middle_json()
+    with tqdm(total=len(model_output_blocks_list), desc="Processing pages") as progress_bar:
+        append_page_blocks_to_middle_json(
+            middle_json,
+            model_output_blocks_list,
+            images_list,
+            image_writer,
+            progress_bar=progress_bar,
+        )
+
+    finalize_middle_json(middle_json["pdf_info"])
     return middle_json

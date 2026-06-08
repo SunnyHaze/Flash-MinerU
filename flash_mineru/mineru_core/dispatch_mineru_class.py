@@ -99,7 +99,7 @@ class ProcessImagesOp:
     
     def __init__(
         self, 
-        model="/home/dataset-local/models/MinerU2.5-2509-1.2B",
+        model="/home/dataset-local/models/MinerU2.5-2509-1.2B",  # upgrade to MinerU2.5-Pro-2604-1.2B for full Pro features
         gpu_memory_utilization=0.2
     ):
         llm = LLM(
@@ -112,7 +112,10 @@ class ProcessImagesOp:
         self.llm = llm
         self.client = MinerUClient(
             backend="vllm-engine",
-            vllm_llm=llm
+            vllm_llm=llm,
+            enable_table_formula_eq_wrap=True,
+            image_analysis=True,
+            enable_cross_page_table_merge=True,
         )
         
     def run(self, images):
